@@ -284,3 +284,43 @@ for method in (
     "proppatch",
 ):
     exception_by_method[method] = locals()[method[0].upper() + method[1:] + "Error"]
+
+
+# ---------------------------------------------------------------------------
+# WebDAV-Push errors (draft-bitfire-webdav-push-00)
+# ---------------------------------------------------------------------------
+
+
+class PushError(DAVError):
+    """Base class for WebDAV-Push errors."""
+
+    pass
+
+
+class PushNotAvailableError(PushError):
+    """Raised when the server returns 403 with ``<P:push-not-available>``.
+
+    Indicates that WebDAV-Push is not available for the requested resource,
+    or the current user is not allowed to register a push subscription for it.
+    """
+
+    pass
+
+
+class InvalidPushSubscriptionError(PushError):
+    """Raised when the server returns 403 with ``<P:invalid-subscription>``.
+
+    Indicates that the push-register request does not contain a valid subscription.
+    """
+
+    pass
+
+
+class NoSupportedTriggerError(PushError):
+    """Raised when the server returns 403 with ``<P:no-trigger-supported>``.
+
+    Indicates that the request contained no trigger, or all requested triggers
+    are unsupported for the resource.
+    """
+
+    pass

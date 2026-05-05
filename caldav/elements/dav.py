@@ -115,3 +115,7 @@ class Allprop(BaseElement):
 
 class Owner(BaseElement):
     tag: ClassVar[str] = ns("D", "owner")
+
+
+class Depth(ValuedBaseElement):
+    tag: ClassVar[str] = ns("D", "depth")

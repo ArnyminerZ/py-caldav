@@ -2027,6 +2027,216 @@ class Calendar(DAVObject):
         """
         return self.get_journals()
 
+    # ---------------------------------------------------------------------------
+    # WebDAV-Push support (draft-bitfire-webdav-push-00)
+    # ---------------------------------------------------------------------------
+
+    def get_push_info(self):
+        """Retrieve WebDAV-Push information for this calendar via PROPFIND.
+
+        Fetches the ``<P:transports>``, ``<P:topic>`` and
+        ``<P:supported-triggers>`` properties from the server and returns a
+        ``PushInfo`` dataclass.
+
+        For async clients this returns a coroutine that must be awaited.
+
+        Returns:
+            :class:`caldav.push.PushInfo` with the discovered push metadata,
+            or a coroutine resolving to that value.
+        """
+        from caldav.elements.push import SupportedTriggers, Topic, Transports
+        from caldav.push import PushInfo, parse_push_info
+
+        if self.is_async_client:
+            return self._async_get_push_info()
+
+        props = [Transports(), Topic(), SupportedTriggers()]
+        response = self._query_properties(props, depth=0)
+        results = response.results or response.parse_propfind()
+        if not results:
+            return PushInfo()
+        return parse_push_info(results[0].properties)
+
+    async def _async_get_push_info(self):
+        """Async implementation of :meth:`get_push_info`."""
+        from caldav.elements.push import SupportedTriggers, Topic, Transports
+        from caldav.push import PushInfo, parse_push_info
+
+        props = [Transports(), Topic(), SupportedTriggers()]
+        response = await self._query_properties(props, depth=0)
+        results = response.results or response.parse_propfind()
+        if not results:
+            return PushInfo()
+        return parse_push_info(results[0].properties)
+
+    def subscribe_push(
+        self,
+        push_resource: str,
+        content_encoding: str = "aes128gcm",
+        subscription_public_key: "str | None" = None,
+        subscription_public_key_type: str = "p256dh",
+        auth_secret: "str | None" = None,
+        content_update_depth: "str | None" = "1",
+        property_update_depth: "str | None" = None,
+        property_update_props: "list[str] | None" = None,
+        expires: "str | None" = None,
+        push_dont_notify: "str | None" = None,
+    ):
+        """Register a push subscription for this calendar (§3.1).
+
+        POSTs a ``<P:push-register>`` body to the calendar URL and returns a
+        :class:`caldav.push.PushSubscriptionResult` with the ``registration_url``
+        (from the ``Location`` response header) and ``expires`` (from the
+        ``Expires`` response header).
+
+        For async clients this returns a coroutine that must be awaited.
+
+        Args:
+            push_resource: Absolute URI of the push endpoint (Web Push push
+                resource).
+            content_encoding: Content encoding for encrypted messages
+                (default ``"aes128gcm"``).
+            subscription_public_key: Base64url-encoded public key for message
+                encryption (RFC 8291).
+            subscription_public_key_type: Key type attribute (default
+                ``"p256dh"``).
+            auth_secret: Base64url-encoded authentication secret (RFC 8291).
+            content_update_depth: Depth for content-update trigger
+                (``"0"``, ``"1"``, ``"infinity"``, or ``None`` to omit).
+            property_update_depth: Depth for property-update trigger
+                (``"0"``, ``"1"``, ``"infinity"``, or ``None`` to omit).
+            property_update_props: List of Clark-notation property tag strings
+                the client is interested in for property updates.
+            expires: Requested expiration in IMF-fixdate format (optional).
+            push_dont_notify: Value for the ``Push-Dont-Notify`` header
+                (``"*"`` or a quoted registration URL), or ``None``.
+
+        Returns:
+            :class:`caldav.push.PushSubscriptionResult`, or a coroutine
+            resolving to that value.
+
+        Raises:
+            :class:`caldav.lib.error.PushNotAvailableError`: Server returned
+                403 with ``<P:push-not-available>``.
+            :class:`caldav.lib.error.InvalidPushSubscriptionError`: Server
+                returned 403 with ``<P:invalid-subscription>``.
+            :class:`caldav.lib.error.NoSupportedTriggerError`: Server returned
+                403 with ``<P:no-trigger-supported>``.
+        """
+        from caldav.push import build_push_register_xml
+
+        if self.is_async_client:
+            return self._async_subscribe_push(
+                push_resource=push_resource,
+                content_encoding=content_encoding,
+                subscription_public_key=subscription_public_key,
+                subscription_public_key_type=subscription_public_key_type,
+                auth_secret=auth_secret,
+                content_update_depth=content_update_depth,
+                property_update_depth=property_update_depth,
+                property_update_props=property_update_props,
+                expires=expires,
+                push_dont_notify=push_dont_notify,
+            )
+
+        body = build_push_register_xml(
+            push_resource=push_resource,
+            content_encoding=content_encoding,
+            subscription_public_key=subscription_public_key,
+            subscription_public_key_type=subscription_public_key_type,
+            auth_secret=auth_secret,
+            content_update_depth=content_update_depth,
+            property_update_depth=property_update_depth,
+            property_update_props=property_update_props,
+            expires=expires,
+        )
+        headers = {"Content-Type": "application/xml; charset=utf-8"}
+        if push_dont_notify is not None:
+            headers["Push-Dont-Notify"] = push_dont_notify
+
+        response = self.client.post(str(self.url), body, headers=headers)
+        return self._process_subscribe_push_response(response)
+
+    async def _async_subscribe_push(self, **kwargs):
+        """Async implementation of :meth:`subscribe_push`."""
+        from caldav.push import build_push_register_xml
+
+        push_dont_notify = kwargs.pop("push_dont_notify", None)
+        body = build_push_register_xml(**kwargs)
+        headers = {"Content-Type": "application/xml; charset=utf-8"}
+        if push_dont_notify is not None:
+            headers["Push-Dont-Notify"] = push_dont_notify
+
+        response = await self.client.post(str(self.url), body, headers=headers)
+        return self._process_subscribe_push_response(response)
+
+    def _process_subscribe_push_response(self, response):
+        """Shared post-processing for subscribe_push responses."""
+        from caldav.elements.push import _push_ns
+        from caldav.lib.error import (
+            InvalidPushSubscriptionError,
+            NoSupportedTriggerError,
+            PushNotAvailableError,
+        )
+        from caldav.push import PushSubscriptionResult
+
+        if response.status == 403:
+            # Try to determine the specific precondition from the response body.
+            reason = str(getattr(response, "_raw", "")) or str(getattr(response, "reason", ""))
+            if _push_ns("push-not-available") in reason or "push-not-available" in reason:
+                raise PushNotAvailableError(url=str(self.url), reason=reason)
+            if _push_ns("invalid-subscription") in reason or "invalid-subscription" in reason:
+                raise InvalidPushSubscriptionError(url=str(self.url), reason=reason)
+            if (
+                _push_ns("no-trigger-supported") in reason
+                or "no-trigger-supported" in reason
+                or "no-supported-trigger" in reason
+            ):
+                raise NoSupportedTriggerError(url=str(self.url), reason=reason)
+            raise PushNotAvailableError(url=str(self.url), reason=reason)
+
+        if response.status not in (200, 201, 204):
+            raise error.ResponseError(
+                "Unexpected status %d from push subscription" % response.status
+            )
+
+        location = response.headers.get("Location", "") if response.headers else ""
+        expires = response.headers.get("Expires", "") if response.headers else ""
+        return PushSubscriptionResult(registration_url=location, expires=expires)
+
+    def unsubscribe_push(self, registration_url: str):
+        """Remove a push subscription by its registration URL (§3.3).
+
+        Sends a ``DELETE`` request to the registration URL previously returned
+        by :meth:`subscribe_push`.
+
+        For async clients this returns a coroutine that must be awaited.
+
+        Args:
+            registration_url: The absolute registration URL from
+                :class:`caldav.push.PushSubscriptionResult`.
+
+        Raises:
+            :class:`caldav.lib.error.NotFoundError`: The registration URL is
+                unknown or already expired.
+        """
+        if self.is_async_client:
+            return self._async_unsubscribe_push(registration_url)
+
+        response = self.client.delete(registration_url)
+        if response.status == 404:
+            raise error.NotFoundError(
+                url=registration_url, reason="Push subscription not found or already expired"
+            )
+
+    async def _async_unsubscribe_push(self, registration_url: str):
+        """Async implementation of :meth:`unsubscribe_push`."""
+        response = await self.client.delete(registration_url)
+        if response.status == 404:
+            raise error.NotFoundError(
+                url=registration_url, reason="Push subscription not found or already expired"
+            )
+
 
 class ScheduleMailbox(Calendar):
     """

@@ -775,6 +775,24 @@ class DAVClient(BaseDAVClient):
         """
         return self.request(url, "OPTIONS", "")
 
+    def supports_webdav_push(self, url: str | None = None) -> bool:
+        """Check whether the server advertises WebDAV-Push support for a URL.
+
+        Sends an OPTIONS request and inspects the ``DAV`` response header for
+        the ``"webdav-push"`` token as required by §2 of
+        draft-bitfire-webdav-push-00.
+
+        Args:
+            url: The URL to check.  Defaults to the client's base URL.
+
+        Returns:
+            ``True`` if ``"webdav-push"`` is present in the DAV capability
+            header, ``False`` otherwise.
+        """
+        response = self.options(url or str(self.url))
+        dav_header = response.headers.get("DAV", "") if response.headers else ""
+        return "webdav-push" in dav_header
+
     def build_auth_object(self, auth_types: list[str] | None = None) -> None:
         """Build authentication object for the requests/niquests library.
 
